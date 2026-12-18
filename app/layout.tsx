@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Toby Yotpo Rewards API",
-  description: "Server-side Yotpo rewards API for BigCommerce.",
+  title: "Rewards Connector · Merchant Setup",
+  description: "Study project for a multi-store BigCommerce, Yotpo, and Rebillia connector.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
