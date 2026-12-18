@@ -10,6 +10,9 @@
   var clientId = (scriptUrl.searchParams.get("client_id") || scriptUrl.searchParams.get("amp;client_id") || "").trim();
   var storeHash = (scriptUrl.searchParams.get("store_hash") || scriptUrl.searchParams.get("amp;store_hash") || "").trim().toLowerCase().replace(/^store-/, "");
   var path = window.location.pathname.replace(/\/$/, "");
+  var isHttps = window.location.protocol === "https:";
+  var isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  if ((!isHttps && !isLocal) || (scriptUrl.protocol !== "https:" && !isLocal)) return;
   if (!clientId || !storeHash || (path !== "/account.php" && path !== "/account")) return;
 
   function mount() {
@@ -68,7 +71,7 @@
       }
       if (event.data.type === "rewards-frame-height") {
         var height = Number(event.data.height);
-        if (Number.isFinite(height)) frame.style.height = Math.max(400, Math.min(height, 2600)) + "px";
+        if (Number.isFinite(height)) frame.style.height = Math.max(400, Math.min(height, 4500)) + "px";
       }
     });
   }

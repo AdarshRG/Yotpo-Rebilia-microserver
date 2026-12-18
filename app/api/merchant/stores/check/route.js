@@ -1,4 +1,5 @@
-import { decryptCredentials, json, requireMerchant } from "@/lib/server";
+import { decryptCredentials, json, requireMerchant, resolveCreditTarget } from "@/lib/server";
+import { testBigCommerceCustomersAccess } from "@/lib/bigcommerce";
 import { rebilliaRequest, resolveRebilliaCurrency, yotpoRequest } from "@/lib/providers";
 
 export async function POST(request) {
@@ -16,6 +17,7 @@ export async function POST(request) {
   catch { return json({ error: "Store credentials could not be decrypted" }, 503); }
 
   const result = {
+    creditTarget: resolveCreditTarget(credentials),
     yotpo: { configured: Boolean(credentials.yotpoGuid && credentials.yotpoApiKey), connected: false },
     rebillia: {
       configured: Boolean(credentials.rebilliaApiKey),
@@ -24,7 +26,13 @@ export async function POST(request) {
       defaultCurrencyCode: null,
       defaultCompanyCurrencyId: null,
     },
-    bigcommerce: { connected: Boolean(store.bigcommerce_connected), widgetInstalled: Boolean(store.rewards_widget_installed) },
+    bigcommerce: {
+      connected: Boolean(store.bigcommerce_connected),
+      widgetInstalled: Boolean(store.rewards_widget_installed),
+      tokenConfigured: Boolean(credentials.bigCommerceAccessToken),
+      customersApiConnected: false,
+      customersApiStatus: null,
+    },
   };
   const checks = [];
   if (result.yotpo.configured) checks.push((async () => {
@@ -61,6 +69,11 @@ export async function POST(request) {
         }
       }
     } catch { result.rebillia.status = "network_error"; }
+  })());
+  if (credentials.bigCommerceAccessToken) checks.push((async () => {
+    const bcCheck = await testBigCommerceCustomersAccess(store.store_hash, credentials.bigCommerceAccessToken);
+    result.bigcommerce.customersApiConnected = bcCheck.ok;
+    result.bigcommerce.customersApiStatus = bcCheck.status;
   })());
   await Promise.all(checks);
   return json({ connections: result });

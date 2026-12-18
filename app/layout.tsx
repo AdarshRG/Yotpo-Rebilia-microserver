@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Rewards Connector · Merchant Setup",
-  description: "Study project for a multi-store BigCommerce, Yotpo, and Rebillia connector.",
+  title: "Rewards Connector · Loyalty & Store Credit",
+  description: "Multi-store BigCommerce, Yotpo Loyalty, and Rebillia Store Credit connector.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -1,9 +1,19 @@
-import { decryptCredentials, encryptCredentials, json, requireMerchant, safeStore } from "@/lib/server";
+import { decryptCredentials, encryptCredentials, json, requireMerchant, resolveCreditTarget, safeStore } from "@/lib/server";
 import { removeRewardsWidget } from "@/lib/bigcommerce";
+
+function normalizeCreditTarget(value, hasBcToken, hasRebilliaKey) {
+  if (value === "bigcommerce" || value === "rebillia") return value;
+  if (hasBcToken && !hasRebilliaKey) return "bigcommerce";
+  return "rebillia";
+}
+
+function normalizeStoreHashInput(value) {
+  return typeof value === "string" ? value.trim().toLowerCase().replace(/^store-/, "") : "";
+}
 
 function validate(input) {
   const storeName = typeof input.storeName === "string" ? input.storeName.trim() : "";
-  const storeHash = typeof input.storeHash === "string" ? input.storeHash.trim().toLowerCase() : "";
+  const storeHash = normalizeStoreHashInput(input.storeHash);
   const storefrontOrigin = typeof input.storefrontOrigin === "string" ? input.storefrontOrigin.trim().replace(/\/$/, "") : "";
   if (storeName.length < 2 || storeName.length > 100) return "Store name must be between 2 and 100 characters";
   if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(storeHash)) return "Enter the BigCommerce store hash (letters, numbers, and hyphens)";
@@ -11,13 +21,28 @@ function validate(input) {
     const url = new URL(storefrontOrigin);
     const local = ["localhost", "127.0.0.1"].includes(url.hostname);
     if (!local && url.protocol !== "https:") return "Storefront origin must use HTTPS";
+    if (process.env.NODE_ENV === "production" && local) return "Production storefront origin must be a public HTTPS domain";
     if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) return "Enter only the storefront origin, without a path or credentials";
   } catch {
     return "Enter a valid storefront origin, such as https://shop.example.com";
   }
-  if (typeof input.yotpoGuid !== "string" || !input.yotpoGuid.trim()) return "Yotpo GUID is required";
-  if (typeof input.yotpoApiKey !== "string" || !input.yotpoApiKey.trim()) return "Yotpo API key is required";
-  if (typeof input.rebilliaApiKey !== "string") return "Rebillia API key must be text (it may be left blank)";
+  if (typeof input.yotpoGuid !== "string" || !input.yotpoGuid.trim() || input.yotpoGuid.trim().length > 200) return "Valid Yotpo GUID is required";
+  if (typeof input.yotpoApiKey !== "string" || !input.yotpoApiKey.trim() || input.yotpoApiKey.trim().length > 300) return "Valid Yotpo API key is required";
+  if (typeof input.rebilliaApiKey !== "string" || input.rebilliaApiKey.trim().length > 300) return "Rebillia API key must be valid text (max 300 characters)";
+  if (input.bigCommerceAccessToken != null && (typeof input.bigCommerceAccessToken !== "string" || input.bigCommerceAccessToken.trim().length > 500)) {
+    return "BigCommerce API token must be valid text (max 500 characters)";
+  }
+  const target = normalizeCreditTarget(
+    input.creditTarget,
+    Boolean(input.bigCommerceAccessToken?.trim()),
+    Boolean(input.rebilliaApiKey.trim()),
+  );
+  if (target === "bigcommerce" && !input.bigCommerceAccessToken?.trim()) {
+    return "BigCommerce Store API Access Token (with Customers: Modify) is required when BigCommerce Store Credit is selected";
+  }
+  if (target === "rebillia" && !input.rebilliaApiKey.trim()) {
+    return "Rebillia API key is required when Rebillia Store Credit is selected";
+  }
   return null;
 }
 
@@ -47,9 +72,11 @@ export async function GET(request) {
     migrationIssues.push("002_reward_transfers.sql");
   }
 
+  const widgetClientId = (process.env.BC_CLIENT_ID_Reward || process.env.BC_CLIENT_ID || "").trim();
   return json({
     stores: (storesResult.data ?? []).map(safeStore),
     missingMigrations: migrationIssues,
+    widgetClientId,
   });
 }
 
@@ -61,16 +88,21 @@ export async function POST(request) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return json({ error: "Request body must be a JSON object" }, 400);
   const problem = validate(input);
   if (problem) return json({ error: problem }, 400);
+  const bcToken = typeof input.bigCommerceAccessToken === "string" ? input.bigCommerceAccessToken.trim() : "";
+  const rebilliaKey = input.rebilliaApiKey.trim();
+  const creditTarget = normalizeCreditTarget(input.creditTarget, Boolean(bcToken), Boolean(rebilliaKey));
   try {
     const credentialsCiphertext = encryptCredentials({
       yotpoGuid: input.yotpoGuid.trim(),
       yotpoApiKey: input.yotpoApiKey.trim(),
-      rebilliaApiKey: input.rebilliaApiKey.trim(),
+      rebilliaApiKey: rebilliaKey,
+      ...(bcToken ? { bigCommerceAccessToken: bcToken } : {}),
+      creditTarget,
     });
     const { data, error } = await auth.db.from("merchant_stores").insert({
       owner_id: auth.user.id,
       store_name: input.storeName.trim(),
-      store_hash: input.storeHash.trim().toLowerCase(),
+      store_hash: normalizeStoreHashInput(input.storeHash),
       storefront_origin: new URL(input.storefrontOrigin.trim()).origin,
       credentials_ciphertext: credentialsCiphertext,
     }).select("id,store_name,store_hash,storefront_origin,credentials_ciphertext,created_at,updated_at").single();
@@ -103,6 +135,8 @@ export async function PUT(request) {
     yotpoGuid: input.yotpoGuid,
     yotpoApiKey: input.yotpoApiKey,
     rebilliaApiKey: input.rebilliaApiKey,
+    bigCommerceAccessToken: input.bigCommerceAccessToken,
+    creditTarget: input.creditTarget,
   };
   let oldCredentials;
   try {
@@ -113,24 +147,31 @@ export async function PUT(request) {
   merged.yotpoGuid ??= oldCredentials.yotpoGuid;
   merged.yotpoApiKey ??= oldCredentials.yotpoApiKey;
   if (!merged.rebilliaApiKey?.trim()) merged.rebilliaApiKey = oldCredentials.rebilliaApiKey ?? "";
+  if (!merged.bigCommerceAccessToken?.trim()) merged.bigCommerceAccessToken = oldCredentials.bigCommerceAccessToken ?? "";
+  merged.creditTarget ??= resolveCreditTarget(oldCredentials);
   const problem = validate(merged);
   if (problem) return json({ error: problem }, 400);
   try {
+    const bcToken = merged.bigCommerceAccessToken.trim();
+    const rebilliaKey = merged.rebilliaApiKey.trim();
+    const creditTarget = normalizeCreditTarget(merged.creditTarget, Boolean(bcToken), Boolean(rebilliaKey));
     const credentialsCiphertext = encryptCredentials({
       ...oldCredentials,
       yotpoGuid: merged.yotpoGuid.trim(),
       yotpoApiKey: merged.yotpoApiKey.trim(),
-      rebilliaApiKey: merged.rebilliaApiKey.trim(),
+      rebilliaApiKey: rebilliaKey,
+      ...(bcToken ? { bigCommerceAccessToken: bcToken } : {}),
+      creditTarget,
     });
     let updateResult = await auth.db.from("merchant_stores").update({
-      store_name: merged.storeName.trim(), store_hash: merged.storeHash.trim().toLowerCase(),
+      store_name: merged.storeName.trim(), store_hash: normalizeStoreHashInput(merged.storeHash),
       storefront_origin: new URL(merged.storefrontOrigin.trim()).origin,
       credentials_ciphertext: credentialsCiphertext,
     }).eq("owner_id", auth.user.id).eq("id", input.id)
       .select("id,store_name,store_hash,storefront_origin,credentials_ciphertext,bigcommerce_connected,rewards_widget_installed,created_at,updated_at").single();
     if (updateResult.error?.code === "42703") {
       updateResult = await auth.db.from("merchant_stores").update({
-        store_name: merged.storeName.trim(), store_hash: merged.storeHash.trim().toLowerCase(),
+        store_name: merged.storeName.trim(), store_hash: normalizeStoreHashInput(merged.storeHash),
         storefront_origin: new URL(merged.storefrontOrigin.trim()).origin,
         credentials_ciphertext: credentialsCiphertext,
       }).eq("owner_id", auth.user.id).eq("id", input.id)

@@ -1,9 +1,20 @@
 import { adminDb, decryptCredentials, encryptCredentials } from "@/lib/server";
 import { appBaseUrl, installRewardsWidget } from "@/lib/bigcommerce";
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\"", "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function callbackPage(title, message, link) {
-  const safeLink = link.replaceAll("&", "&amp;").replaceAll("\"", "&quot;");
-  return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>body{font:16px Arial,sans-serif;background:#f5f7fb;color:#19263b;margin:0;padding:48px}main{max-width:620px;margin:auto;background:white;border:1px solid #dce4ef;border-radius:12px;padding:28px}a{color:#315ee8}p{line-height:1.6}</style></head><body><main><h1>${title}</h1><p>${message}</p><p><a href="${safeLink}" target="_blank" rel="noopener">Open merchant console</a></p></main></body></html>`, {
+  const safeTitle = escapeHtml(title);
+  const safeMessage = escapeHtml(message);
+  const safeLink = escapeHtml(link);
+  return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${safeTitle}</title><style>body{font:16px Arial,sans-serif;background:#f5f7fb;color:#19263b;margin:0;padding:48px}main{max-width:620px;margin:auto;background:white;border:1px solid #dce4ef;border-radius:12px;padding:28px}a{color:#315ee8}p{line-height:1.6}</style></head><body><main><h1>${safeTitle}</h1><p>${safeMessage}</p><p><a href="${safeLink}" target="_blank" rel="noopener">Open merchant console</a></p></main></body></html>`, {
     status: 200,
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
   });

@@ -27,6 +27,7 @@ export async function GET(request) {
   }
   try {
     const response = await fetch(`https://api.rebillia.com/v1/subscriptions?${params}`, {
+      signal: AbortSignal.timeout(15000),
       headers: { "X-AUTH-TOKEN": credentials.rebilliaApiKey, Accept: "application/json" },
       cache: "no-store",
     });

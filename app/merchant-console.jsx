@@ -21,7 +21,9 @@ const emptyForm = {
   storefrontOrigin: "",
   yotpoGuid: "",
   yotpoApiKey: "",
+  creditTarget: "bigcommerce",
   rebilliaApiKey: "",
+  bigCommerceAccessToken: "",
 };
 
 export default function MerchantConsole() {
@@ -38,8 +40,10 @@ export default function MerchantConsole() {
   const [editingId, setEditingId] = useState(null);
   const [stores, setStores] = useState([]);
   const [missingMigrations, setMissingMigrations] = useState([]);
+  const [widgetClientId, setWidgetClientId] = useState("");
   const [connectionChecks, setConnectionChecks] = useState({});
   const [transferLists, setTransferLists] = useState({});
+  const [transferLimits, setTransferLimits] = useState({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -81,6 +85,7 @@ export default function MerchantConsole() {
       const data = await api("/api/merchant/stores");
       setStores(data.stores || []);
       setMissingMigrations(data.missingMigrations || []);
+      setWidgetClientId(data.widgetClientId || "");
     } catch (requestError) {
       setError(requestError.message);
     }
@@ -97,6 +102,7 @@ export default function MerchantConsole() {
       if (active) {
         setStores(data.stores || []);
         setMissingMigrations(data.missingMigrations || []);
+        setWidgetClientId(data.widgetClientId || "");
       }
     }).catch((requestError) => {
       if (active) setError(requestError.message);
@@ -205,6 +211,22 @@ export default function MerchantConsole() {
     }
   }
 
+  function scriptUrlForStore(storeHash) {
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://toby-yotpo-api.vercel.app";
+    const clientId = widgetClientId || "<APP_CLIENT_ID>";
+    return `${origin}/rewards-widget.js?client_id=${encodeURIComponent(clientId)}&store_hash=${encodeURIComponent(storeHash)}`;
+  }
+
+  async function copyScriptUrl(store) {
+    const url = scriptUrlForStore(store.storeHash);
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice(`Copied Script Manager URL for ${store.storeName} (${store.storeHash}).`);
+    } catch {
+      setNotice(`Copy this URL into Script Manager: ${url}`);
+    }
+  }
+
   function editStore(store) {
     setEditingId(store.id);
     // Provider secrets are never returned by the API, so enter them again here
@@ -215,9 +237,11 @@ export default function MerchantConsole() {
       storefrontOrigin: store.storefrontOrigin,
       yotpoGuid: "",
       yotpoApiKey: "",
+      creditTarget: store.creditTarget || "rebillia",
       rebilliaApiKey: "",
+      bigCommerceAccessToken: "",
     });
-    setNotice("Edit mode: re-enter the Yotpo GUID and key. The saved Rebillia key is kept when its field is blank.");
+    setNotice("Edit mode: re-enter Yotpo GUID and key. Saved Rebillia and BigCommerce tokens are kept if left blank.");
     setError("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -234,7 +258,7 @@ export default function MerchantConsole() {
 
   return <main className="shell">
     <header className="topbar">
-      <div><p className="eyebrow">Study project · multi store rewards service</p><h1>Rewards Connector</h1></div>
+      <div><p className="eyebrow">Multi-store loyalty &amp; store credit service</p><h1>Rewards Connector</h1></div>
       {session && <div className="account"><span>{session.user.email}</span><button className="button quiet" onClick={() => supabase.auth.signOut()}>Sign out</button></div>}
     </header>
 
@@ -277,15 +301,26 @@ export default function MerchantConsole() {
             <label className="span-two">Storefront origin<input required type="url" placeholder="https://shop.example.com" value={form.storefrontOrigin} onChange={(e) => setForm({ ...form, storefrontOrigin: e.target.value })} /><small>Enter the scheme and host only; no page path.</small></label>
             <label>Yotpo GUID<input required autoComplete="off" value={form.yotpoGuid} onChange={(e) => setForm({ ...form, yotpoGuid: e.target.value })} /></label>
             <label>Yotpo API key<input required autoComplete="new-password" type="password" value={form.yotpoApiKey} onChange={(e) => setForm({ ...form, yotpoApiKey: e.target.value })} /></label>
-            <label className="span-two">Rebillia API key <span className="muted inline">(required for store credit redemption)</span><input autoComplete="new-password" type="password" value={form.rebilliaApiKey} onChange={(e) => setForm({ ...form, rebilliaApiKey: e.target.value })} /><small>Used on the server to read unassigned Rebillia store credits and convert redeemed Yotpo points into dollar credits via Rebillia’s charges/credits API.</small></label>
+            <label className="span-two">Credit destination
+              <select value={form.creditTarget} onChange={(e) => setForm({ ...form, creditTarget: e.target.value })}>
+                <option value="bigcommerce">BigCommerce Store Credit (real customer balance usable at checkout)</option>
+                <option value="rebillia">Rebillia Unassigned Credit (for Rebillia subscription billing)</option>
+              </select>
+            </label>
+            <label className="span-two">BigCommerce Store API Access Token <span className="muted inline">({form.creditTarget === "bigcommerce" ? "required unless already saved" : "optional"})</span>
+              <input autoComplete="new-password" type="password" value={form.bigCommerceAccessToken} onChange={(e) => setForm({ ...form, bigCommerceAccessToken: e.target.value })} />
+              <small>Create in BigCommerce Admin → Settings → API → Store-level API accounts with <strong>Customers: Modify</strong> (and optional Store Information: Read-only). Updates real customer store credit via <code>PUT /v3/customers</code>.</small>
+            </label>
+            <label className="span-two">Rebillia API key <span className="muted inline">({form.creditTarget === "rebillia" ? "required unless already saved" : "optional"})</span><input autoComplete="new-password" type="password" value={form.rebilliaApiKey} onChange={(e) => setForm({ ...form, rebilliaApiKey: e.target.value })} /><small>Used on the server to read Rebillia credits and optionally credit Rebillia via <code>charges_credits</code>.</small></label>
           </div>
           <div className="form-actions"><button className="button primary" disabled={busy}>{busy ? "Saving…" : editingId ? "Encrypt and save changes" : "Encrypt and connect store"}</button>{editingId && <button type="button" className="button quiet" onClick={() => { setEditingId(null); setForm(emptyForm); }}>Cancel edit</button>}</div>
         </form>
 
-        <aside className="panel guide-card"><p className="eyebrow">BigCommerce app setup</p><h2>Install once, then automate</h2>
-          <p>After the app is configured in the BigCommerce Developer Portal, install it from the store control panel. The OAuth callback saves that store’s access token and adds the rewards iframe to <code>/account.php</code> automatically.</p>
-          <ol><li>Set Auth callback to <code>/api/bigcommerce/auth</code>, Load callback to <code>/api/bigcommerce/load</code>, and Uninstall callback to <code>/api/bigcommerce/uninstall</code>.</li><li>Grant the <strong>Content: modify</strong> scope so the app can install its customer account script.</li><li>Connect this store’s Yotpo/Rebillia credentials, then install the draft app from BigCommerce Admin → Apps → Develop.</li></ol>
-          <div className="code-box"><code>BigCommerce loader → /account.php rewards iframe<br />Iframe UI → Yotpo points + Rebillia store credit ($)<br />Redeem → Yotpo redemption + Rebillia charges_credits</code><span>The app renders the full customer interface inside the customer account page. No Stencil theme code is needed when BigCommerce Scripts API is supported.</span></div>
+        <aside className="panel guide-card"><p className="eyebrow">Storefront installation</p><h2>Add to any store in 2 minutes</h2>
+          <p>After saving a store on the left, copy its personalized script URL from <strong>Your connected stores</strong> below — no BigCommerce Partner account or theme edits required.</p>
+          <ol><li><strong>Recommended (Script Manager):</strong> Open <strong>BigCommerce Admin → Storefront → Script Manager → Create a Script</strong>, choose <strong>Footer</strong>, <strong>Storefront pages</strong>, <strong>Script type: URL</strong>, and paste that store’s exact URL from below.</li><li><strong>BigCommerce Store Credit mode:</strong> Create a Store-level API token under <strong>Settings → API → Store-level API accounts</strong> with <strong>Customers: Modify</strong> and paste it into the store form.</li><li><strong>Optional OAuth install:</strong> Set callbacks to <code>/api/bigcommerce/auth</code>, <code>/api/bigcommerce/load</code>, and <code>/api/bigcommerce/uninstall</code> with <code>Content: modify</code>.</li></ol>
+          <div className="code-box"><code>BigCommerce loader → /account.php rewards iframe<br />Iframe UI → Yotpo points + Customer store credit ($)<br />Redeem → Yotpo deduction + BigCommerce / Rebillia credit</code><span>Each connected store gets its own ready-to-copy Script Manager URL automatically below.</span></div>
+          <p className="small-warning"><strong>Security &amp; trust:</strong> All API keys are encrypted server-side with AES-256-GCM and never sent to storefronts or browsers. For BigCommerce Store Credit, create a <strong>least-privilege Store-level API token</strong> with only <strong>Customers: Modify</strong> (you can revoke it anytime in BigCommerce Admin).</p>
         </aside>
       </section>
 
@@ -293,11 +328,48 @@ export default function MerchantConsole() {
         <div className="section-heading"><div><p className="eyebrow">Tenant records</p><h2>Your connected stores</h2></div><button className="button quiet" disabled={busy} onClick={refreshStores}>Refresh status</button></div>
         {!stores.length ? <p className="muted">No stores connected yet. Add the first one using the form above.</p> : <div className="store-list">{stores.map((store) => <article className="store-card" key={store.id}>
           <div className="store-mark">{store.storeName.slice(0, 1).toUpperCase()}</div>
-          <div className="store-details"><h3>{store.storeName}</h3><p><code>{store.storeHash}</code> · {store.storefrontOrigin}</p><div className="chips"><span>{store.hasYotpoCredentials ? "Yotpo configured" : "Yotpo credentials missing"}</span><span>{store.bigCommerceConnected ? "BigCommerce installed" : "Install BigCommerce app"}</span><span>{store.rewardsWidgetInstalled ? "Rewards widget active" : "Widget not installed"}</span></div>
-            {connectionChecks[store.id] && <p className="connection-result">Yotpo: {connectionChecks[store.id].yotpo.connected ? "connected" : "not connected"} · Rebillia: {connectionChecks[store.id].rebillia.connected ? "connected" : "not connected"} · Default currency: {connectionChecks[store.id].rebillia.defaultCurrencyCode || (connectionChecks[store.id].rebillia.audAvailable ? "AUD" : "not found")} · Widget: {connectionChecks[store.id].bigcommerce.widgetInstalled ? "active" : "not active"}</p>}
-            {transferLists[store.id] && <div className="transfer-list"><strong>Recent reward transfers</strong>{transferLists[store.id].length ? transferLists[store.id].map((transfer) => <p key={transfer.id}>{new Date(transfer.created_at).toLocaleString()} · Option {transfer.redemption_option_id} · {transfer.amount_cents == null ? "amount pending" : `$${(transfer.amount_cents / 100).toFixed(2)}`} · {transfer.status}{transfer.rebillia_credit_id ? ` · Credit #${transfer.rebillia_credit_id}` : ""}{transfer.error_message ? ` · ${transfer.error_message}` : ""}</p>) : <p>No reward transfers recorded.</p>}</div>}
+          <div className="store-details"><h3>{store.storeName}</h3><p><code>{store.storeHash}</code> · {store.storefrontOrigin}</p><div className="chips"><span>{store.creditTarget === "bigcommerce" ? "Target: BigCommerce Store Credit" : "Target: Rebillia Credit"}</span><span>{store.hasYotpoCredentials ? "Yotpo configured" : "Yotpo missing"}</span><span>{store.hasBigCommerceToken ? "BC API token saved" : "BC API token missing"}</span><span>{store.rewardsWidgetInstalled ? "Rewards widget active" : "Script Manager / Widget"}</span></div>
+            {connectionChecks[store.id] && <p className="connection-result">Yotpo: {connectionChecks[store.id].yotpo.connected ? "connected" : "not connected"} · BigCommerce Customers API: {connectionChecks[store.id].bigcommerce.tokenConfigured ? (connectionChecks[store.id].bigcommerce.customersApiConnected ? "connected" : `error (${connectionChecks[store.id].bigcommerce.customersApiStatus})`) : "no token"} · Rebillia: {connectionChecks[store.id].rebillia.configured ? (connectionChecks[store.id].rebillia.connected ? "connected" : "not connected") : "not configured"}</p>}
+            {transferLists[store.id] && (() => {
+              const allTransfers = transferLists[store.id];
+              const limit = transferLimits[store.id] || 5;
+              const visibleTransfers = allTransfers.slice(0, limit);
+              const remainingTransfers = Math.max(0, allTransfers.length - visibleTransfers.length);
+              return (
+                <div className="transfer-list">
+                  <div className="transfer-list-head">
+                    <strong>Recent reward transfers</strong>
+                    {allTransfers.length > 0 && <span>Showing {visibleTransfers.length} of {allTransfers.length}</span>}
+                  </div>
+                  {allTransfers.length ? visibleTransfers.map((transfer) => (
+                    <p key={transfer.id}>{new Date(transfer.created_at).toLocaleString()} · Option {transfer.redemption_option_id} · {transfer.amount_cents == null ? "amount pending" : `$${(transfer.amount_cents / 100).toFixed(2)}`} · {transfer.status}{transfer.rebillia_credit_id ? ` · Credit #${transfer.rebillia_credit_id}` : ""}{transfer.error_message ? ` · ${transfer.error_message}` : ""}</p>
+                  )) : <p>No reward transfers recorded.</p>}
+                  {(remainingTransfers > 0 || limit > 5) && (
+                    <div className="list-more-bar">
+                      {remainingTransfers > 0 && (
+                        <button type="button" className="button sm quiet" onClick={() => setTransferLimits((c) => ({ ...c, [store.id]: limit + 10 }))}>
+                          Show more ({Math.min(10, remainingTransfers)} more)
+                        </button>
+                      )}
+                      {limit > 5 && (
+                        <button type="button" className="button sm quiet" onClick={() => setTransferLimits((c) => ({ ...c, [store.id]: 5 }))}>
+                          Show less
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            <div className="script-snippet">
+              <div className="script-snippet-row">
+                <strong>Script Manager URL (Footer · Storefront pages · URL)</strong>
+                <button type="button" className="button sm quiet" onClick={() => copyScriptUrl(store)}>Copy Script URL</button>
+              </div>
+              <code>{scriptUrlForStore(store.storeHash)}</code>
+            </div>
           </div>
-          <div className="store-actions"><button className="button quiet" disabled={busy} onClick={() => checkStoreConnections(store.id)}>Test connections</button><button className="button quiet" disabled={busy} onClick={() => loadTransfers(store.id)}>Transfer history</button>{store.bigCommerceConnected && <button className="button quiet" disabled={busy} onClick={() => repairWidget(store.id)}>{store.rewardsWidgetInstalled ? "Repair widget" : "Install widget"}</button>}<button className="button quiet" disabled={busy} onClick={() => editStore(store)}>Edit</button><button className="button danger-outline" disabled={busy} onClick={() => disconnectStore(store.id)}>Disconnect</button></div>
+          <div className="store-actions"><button className="button sm quiet" disabled={busy} onClick={() => checkStoreConnections(store.id)}>Test connections</button><button className="button sm quiet" disabled={busy} onClick={() => loadTransfers(store.id)}>Transfer history</button>{store.bigCommerceConnected && <button className="button sm quiet" disabled={busy} onClick={() => repairWidget(store.id)}>{store.rewardsWidgetInstalled ? "Repair widget" : "Install widget"}</button>}<button className="button sm quiet" disabled={busy} onClick={() => editStore(store)}>Edit</button><button className="button sm danger-outline" disabled={busy} onClick={() => disconnectStore(store.id)}>Disconnect</button></div>
         </article>)}</div>}
       </section>
       <footer className="footer-note">Multi-store BigCommerce, Yotpo Loyalty, and Rebillia Store Credit connector.</footer>

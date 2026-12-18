@@ -1,4 +1,9 @@
-import { adminDb, json, preflight, requireStoreCustomer } from "@/lib/server";
+import { adminDb, json, preflight, requireStoreCustomer, resolveCreditTarget } from "@/lib/server";
+import {
+  addBigCommerceCustomerCredit,
+  getBigCommerceCustomerCredit,
+  getBigCommerceStoreCurrency,
+} from "@/lib/bigcommerce";
 import {
   createRebilliaCredit,
   ensureRebilliaCustomer,
@@ -41,16 +46,20 @@ export async function POST(request) {
   const auth = await requireStoreCustomer(request);
   if (auth.error) return auth.error;
 
-  const { yotpoGuid, yotpoApiKey, rebilliaApiKey } = auth.credentials;
+  const { yotpoGuid, yotpoApiKey, rebilliaApiKey, bigCommerceAccessToken } = auth.credentials;
+  const creditTarget = resolveCreditTarget(auth.credentials);
   if (!yotpoGuid || !yotpoApiKey) {
     return json({ error: "Yotpo is not configured for this store" }, 503, auth.origin);
   }
-  if (!rebilliaApiKey) {
+  if (creditTarget === "bigcommerce" && !bigCommerceAccessToken) {
+    return json({ error: "BigCommerce store credit access token is not configured for this store" }, 503, auth.origin);
+  }
+  if (creditTarget === "rebillia" && !rebilliaApiKey) {
     return json({ error: "Rebillia is not configured for this store" }, 503, auth.origin);
   }
 
   const idempotencyKey = request.headers.get("idempotency-key")?.trim() || "";
-  if (!idempotencyKey || idempotencyKey.length > 128) {
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
     return json({ error: "A valid Idempotency-Key header is required", code: "IDEMPOTENCY_KEY_REQUIRED" }, 400, auth.origin);
   }
 
@@ -105,20 +114,42 @@ export async function POST(request) {
     }, 409, auth.origin);
   }
 
-  // Pre-flight all Yotpo and Rebillia prerequisites before deducting points.
+  // Pre-flight all Yotpo and destination store-credit prerequisites before deducting points.
   let optionsRes;
   let yotpoCustomerRes;
-  let currency;
+  let currency = { ok: true, currencyCode: "USD", currencySymbol: "$" };
+  let bcCustomerPre = null;
   try {
     const emailParams = new URLSearchParams({ customer_email: auth.email });
-    [optionsRes, yotpoCustomerRes, currency] = await Promise.all([
+    const tasks = [
       yotpoRequest(yotpoGuid, yotpoApiKey, `/api/v2/redemption_options?${emailParams}`),
       yotpoRequest(yotpoGuid, yotpoApiKey, `/api/v2/customers?${emailParams}`),
-      resolveRebilliaCurrency(rebilliaApiKey),
-    ]);
+    ];
+    if (creditTarget === "bigcommerce") {
+      tasks.push(
+        getBigCommerceCustomerCredit(storeHash, bigCommerceAccessToken, {
+          customerId: auth.customerId,
+          email: auth.email,
+        }),
+        getBigCommerceStoreCurrency(storeHash, bigCommerceAccessToken),
+        rebilliaApiKey ? resolveRebilliaCurrency(rebilliaApiKey).catch(() => null) : Promise.resolve(null),
+      );
+      const [optRes, custRes, bcPre, bcCur, rebCur] = await Promise.all(tasks);
+      optionsRes = optRes;
+      yotpoCustomerRes = custRes;
+      bcCustomerPre = bcPre;
+      if (bcCur) currency = { ok: true, ...bcCur };
+      else if (rebCur?.ok) currency = rebCur;
+    } else {
+      tasks.push(resolveRebilliaCurrency(rebilliaApiKey));
+      const [optRes, custRes, rebCur] = await Promise.all(tasks);
+      optionsRes = optRes;
+      yotpoCustomerRes = custRes;
+      currency = rebCur;
+    }
   } catch (error) {
     console.error("Pre-flight provider check failed:", error.message);
-    return json({ error: "Could not verify reward eligibility with Yotpo and Rebillia. No points were spent." }, 502, auth.origin);
+    return json({ error: "Could not verify reward eligibility before redeeming. No points were spent." }, 502, auth.origin);
   }
 
   if (optionsRes.parseError || !optionsRes.response.ok) {
@@ -127,7 +158,7 @@ export async function POST(request) {
   const eligibleOptions = extractYotpoOptions(optionsRes.data);
   const option = eligibleOptions.find((item) => item.id === redemptionOptionId);
   if (!option) {
-    return json({ error: "This reward option is not eligible for Rebillia store credit redemption." }, 400, auth.origin);
+    return json({ error: "This reward option is not eligible for store credit redemption." }, 400, auth.origin);
   }
 
   const yotpoCustomer = yotpoCustomerRes.response.ok && !yotpoCustomerRes.parseError
@@ -141,28 +172,37 @@ export async function POST(request) {
     }, 422, auth.origin);
   }
 
-  if (!currency?.ok || !currency.companyCurrencyId) {
-    return json({ error: currency?.error || "Rebillia store currency is not configured. No points were spent." }, 502, auth.origin);
+  let destinationCustomerId;
+  if (creditTarget === "bigcommerce") {
+    if (!bcCustomerPre?.ok || !bcCustomerPre.customer?.id) {
+      return json({
+        error: bcCustomerPre?.error || "Could not access this customer's BigCommerce store credit. No points were spent.",
+        code: "BIGCOMMERCE_CUSTOMER_UNAVAILABLE",
+      }, 502, auth.origin);
+    }
+    destinationCustomerId = `bc:${bcCustomerPre.customer.id}`;
+  } else {
+    if (!currency?.ok || !currency.companyCurrencyId) {
+      return json({ error: currency?.error || "Rebillia store currency is not configured. No points were spent." }, 502, auth.origin);
+    }
+    let rebilliaLookup;
+    try {
+      rebilliaLookup = await ensureRebilliaCustomer(rebilliaApiKey, auth.email, {
+        firstName: yotpoCustomer?.first_name,
+        lastName: yotpoCustomer?.last_name,
+      });
+    } catch (error) {
+      console.error("Rebillia customer pre-flight failed:", error.message);
+      return json({ error: "Unable to verify your Rebillia customer profile. No points were spent." }, 502, auth.origin);
+    }
+    if (!rebilliaLookup.customer?.id) {
+      return json({
+        error: "No matching Rebillia customer profile could be found or created for this email. No points were spent.",
+        code: "REBILLIA_CUSTOMER_UNAVAILABLE",
+      }, 502, auth.origin);
+    }
+    destinationCustomerId = String(rebilliaLookup.customer.id);
   }
-
-  let rebilliaLookup;
-  try {
-    rebilliaLookup = await ensureRebilliaCustomer(rebilliaApiKey, auth.email, {
-      firstName: yotpoCustomer?.first_name,
-      lastName: yotpoCustomer?.last_name,
-    });
-  } catch (error) {
-    console.error("Rebillia customer pre-flight failed:", error.message);
-    return json({ error: "Unable to verify your Rebillia customer profile. No points were spent." }, 502, auth.origin);
-  }
-  if (!rebilliaLookup.customer?.id) {
-    return json({
-      error: "No matching Rebillia customer profile could be found or created for this email. No points were spent.",
-      code: "REBILLIA_CUSTOMER_UNAVAILABLE",
-    }, 502, auth.origin);
-  }
-
-  const rebilliaCustomerId = String(rebilliaLookup.customer.id);
 
   // Record an in-flight audit/idempotency row before spending Yotpo points.
   const { data: transfer, error: insertError } = await db
@@ -174,7 +214,7 @@ export async function POST(request) {
       redemption_option_id: redemptionOptionId,
       status: "processing",
       amount_cents: option.amountCents,
-      rebillia_customer_id: rebilliaCustomerId,
+      rebillia_customer_id: destinationCustomerId,
     })
     .select("*")
     .single();
@@ -221,46 +261,116 @@ export async function POST(request) {
     yotpo_redemption_id: yotpoRedeem.redemptionId,
   }).eq("id", transfer.id);
 
-  // Step 2: Credit the dollar amount (in cents) to Rebillia via charges_credits.
-  const creditDescription = `Yotpo reward: ${option.name} (${option.pointsCost} pts${yotpoRedeem.redemptionId ? `, Yotpo #${yotpoRedeem.redemptionId}` : ""})`;
-  let creditRes;
-  try {
-    creditRes = await createRebilliaCredit(rebilliaApiKey, rebilliaCustomerId, {
-      amountCents: option.amountCents,
-      companyCurrencyId: currency.companyCurrencyId,
-      description: creditDescription,
-    });
-  } catch (error) {
-    console.error("Rebillia credit creation network failure:", error.message);
-    await db.from("reward_transfers").update({
-      status: "recovery_required",
-      error_message: `Rebillia credit outcome unknown after Yotpo deduction: ${error.message}`.slice(0, 500),
-    }).eq("id", transfer.id);
-    return json({
-      error: "Your Yotpo points were redeemed, but Rebillia did not confirm the store credit. Please contact support with your transfer ID.",
-      code: "YOTPO_REDEEMED_REBILLIA_OUTCOME_UNKNOWN",
-      transferId: transfer.id,
-      yotpoRedemptionId: yotpoRedeem.redemptionId,
-    }, 502, auth.origin);
-  }
-
-  if (creditRes.parseError || !creditRes.response.ok) {
-    const reason = errorMessageFromPayload(creditRes.data, `Rebillia returned status ${creditRes.response.status}`);
-    const code = creditRes.parseError ? "YOTPO_REDEEMED_REBILLIA_OUTCOME_UNKNOWN" : "YOTPO_REDEEMED_REBILLIA_CREDIT_FAILED";
-    await db.from("reward_transfers").update({
-      status: "recovery_required",
-      error_message: `Rebillia credit failed (${creditRes.response.status}): ${reason}`.slice(0, 500),
-    }).eq("id", transfer.id);
-    return json({
-      error: "Your Yotpo points were redeemed, but applying the store credit in Rebillia failed. Please contact the store to complete the credit.",
-      code,
-      transferId: transfer.id,
-      yotpoRedemptionId: yotpoRedeem.redemptionId,
-    }, 502, auth.origin);
-  }
-
-  const rebilliaCreditId = creditRes.data?.id != null ? String(creditRes.data.id) : null;
+  // Step 2: Credit the dollar amount to BigCommerce customer Store Credit OR Rebillia charges_credits.
   const amountFormatted = formatCents(option.amountCents, currency.currencySymbol);
+  let creditSummary;
+  let auditCreditId = null;
+
+  if (creditTarget === "bigcommerce") {
+    let bcUpdate;
+    try {
+      bcUpdate = await addBigCommerceCustomerCredit(storeHash, bigCommerceAccessToken, {
+        customerId: bcCustomerPre.customer.id,
+        email: auth.email,
+        amountCents: option.amountCents,
+      });
+    } catch (error) {
+      console.error("BigCommerce store credit network failure:", error.message);
+      await db.from("reward_transfers").update({
+        status: "recovery_required",
+        error_message: `BigCommerce store credit outcome unknown after Yotpo deduction: ${error.message}`.slice(0, 500),
+      }).eq("id", transfer.id);
+      return json({
+        error: "Your Yotpo points were redeemed, but BigCommerce did not confirm the store credit update. Please contact support with your transfer ID.",
+        code: "YOTPO_REDEEMED_BIGCOMMERCE_OUTCOME_UNKNOWN",
+        transferId: transfer.id,
+        yotpoRedemptionId: yotpoRedeem.redemptionId,
+      }, 502, auth.origin);
+    }
+
+    if (!bcUpdate.ok) {
+      const code = bcUpdate.parseError ? "YOTPO_REDEEMED_BIGCOMMERCE_OUTCOME_UNKNOWN" : "YOTPO_REDEEMED_BIGCOMMERCE_CREDIT_FAILED";
+      await db.from("reward_transfers").update({
+        status: "recovery_required",
+        error_message: `BigCommerce store credit failed (${bcUpdate.status}): ${bcUpdate.error || "Unknown error"}`.slice(0, 500),
+      }).eq("id", transfer.id);
+      return json({
+        error: "Your Yotpo points were redeemed, but applying BigCommerce store credit failed. Please contact the store to complete the credit.",
+        code,
+        transferId: transfer.id,
+        yotpoRedemptionId: yotpoRedeem.redemptionId,
+      }, 502, auth.origin);
+    }
+
+    auditCreditId = `bc:${bcUpdate.customerId}:${bcUpdate.newBalanceCents}`;
+    creditSummary = {
+      target: "bigcommerce",
+      id: auditCreditId,
+      bigCommerceCustomerId: bcUpdate.customerId,
+      previousBalanceCents: bcUpdate.previousBalanceCents,
+      newBalanceCents: bcUpdate.newBalanceCents,
+      newBalanceFormatted: formatCents(bcUpdate.newBalanceCents, currency.currencySymbol),
+      amountCents: option.amountCents,
+      amountDollars: (option.amountCents / 100).toFixed(2),
+      amountAud: currency.currencyCode === "AUD" ? (option.amountCents / 100).toFixed(2) : null,
+      amountFormatted,
+      currencyCode: currency.currencyCode,
+      currencySymbol: currency.currencySymbol,
+      status: "applied",
+    };
+  } else {
+    const creditDescription = `Yotpo reward: ${option.name} (${option.pointsCost} pts${yotpoRedeem.redemptionId ? `, Yotpo #${yotpoRedeem.redemptionId}` : ""})`;
+    let creditRes;
+    try {
+      creditRes = await createRebilliaCredit(rebilliaApiKey, destinationCustomerId, {
+        amountCents: option.amountCents,
+        companyCurrencyId: currency.companyCurrencyId,
+        description: creditDescription,
+      });
+    } catch (error) {
+      console.error("Rebillia credit creation network failure:", error.message);
+      await db.from("reward_transfers").update({
+        status: "recovery_required",
+        error_message: `Rebillia credit outcome unknown after Yotpo deduction: ${error.message}`.slice(0, 500),
+      }).eq("id", transfer.id);
+      return json({
+        error: "Your Yotpo points were redeemed, but Rebillia did not confirm the store credit. Please contact support with your transfer ID.",
+        code: "YOTPO_REDEEMED_REBILLIA_OUTCOME_UNKNOWN",
+        transferId: transfer.id,
+        yotpoRedemptionId: yotpoRedeem.redemptionId,
+      }, 502, auth.origin);
+    }
+
+    if (creditRes.parseError || !creditRes.response.ok) {
+      const reason = errorMessageFromPayload(creditRes.data, `Rebillia returned status ${creditRes.response.status}`);
+      const code = creditRes.parseError ? "YOTPO_REDEEMED_REBILLIA_OUTCOME_UNKNOWN" : "YOTPO_REDEEMED_REBILLIA_CREDIT_FAILED";
+      await db.from("reward_transfers").update({
+        status: "recovery_required",
+        error_message: `Rebillia credit failed (${creditRes.response.status}): ${reason}`.slice(0, 500),
+      }).eq("id", transfer.id);
+      return json({
+        error: "Your Yotpo points were redeemed, but applying the store credit in Rebillia failed. Please contact the store to complete the credit.",
+        code,
+        transferId: transfer.id,
+        yotpoRedemptionId: yotpoRedeem.redemptionId,
+      }, 502, auth.origin);
+    }
+
+    auditCreditId = creditRes.data?.id != null ? String(creditRes.data.id) : null;
+    creditSummary = {
+      target: "rebillia",
+      id: auditCreditId,
+      rebilliaCustomerId: destinationCustomerId,
+      amountCents: option.amountCents,
+      amountDollars: (option.amountCents / 100).toFixed(2),
+      amountAud: currency.currencyCode === "AUD" ? (option.amountCents / 100).toFixed(2) : null,
+      amountFormatted,
+      currencyCode: currency.currencyCode,
+      currencySymbol: currency.currencySymbol,
+      status: creditRes.data?.status ?? "unassigned",
+    };
+  }
+
   const resultPayload = {
     success: true,
     transferId: transfer.id,
@@ -271,22 +381,12 @@ export async function POST(request) {
       pointsSpent: option.pointsCost,
       yotpoRedemptionId: yotpoRedeem.redemptionId,
     },
-    credit: {
-      id: rebilliaCreditId,
-      rebilliaCustomerId,
-      amountCents: option.amountCents,
-      amountDollars: (option.amountCents / 100).toFixed(2),
-      amountAud: currency.currencyCode === "AUD" ? (option.amountCents / 100).toFixed(2) : null,
-      amountFormatted,
-      currencyCode: currency.currencyCode,
-      currencySymbol: currency.currencySymbol,
-      status: creditRes.data?.status ?? "unassigned",
-    },
+    credit: creditSummary,
   };
 
   await db.from("reward_transfers").update({
     status: "complete",
-    rebillia_credit_id: rebilliaCreditId,
+    rebillia_credit_id: auditCreditId,
     result_json: resultPayload,
   }).eq("id", transfer.id);
 

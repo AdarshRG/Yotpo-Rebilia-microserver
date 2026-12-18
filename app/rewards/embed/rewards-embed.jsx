@@ -3,6 +3,28 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { extractYotpoOptions, formatCents } from "@/lib/rewards-shared";
 
+function HistoryPager({ shown, total, initialLimit = 5, onMore, onLess }) {
+  const remaining = Math.max(0, total - shown);
+  if (remaining === 0 && shown <= initialLimit) return null;
+  return (
+    <div className="rewards-show-more">
+      <span>Showing {shown} of {total}</span>
+      <div className="rewards-show-more-actions">
+        {remaining > 0 && (
+          <button type="button" className="rewards-button secondary" onClick={onMore}>
+            Show more ({Math.min(10, remaining)} more)
+          </button>
+        )}
+        {shown > initialLimit && (
+          <button type="button" className="rewards-button secondary" onClick={onLess}>
+            Show less
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function RewardsEmbed({ storeHash, parentOrigin }) {
   const [token, setToken] = useState("");
   const [tokenSeq, setTokenSeq] = useState(0);
@@ -13,6 +35,8 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
   const [redemptionLocked, setRedemptionLocked] = useState(false);
   const [notice, setNotice] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [creditsLimit, setCreditsLimit] = useState(5);
+  const [historyLimit, setHistoryLimit] = useState(5);
 
   const requestToken = useCallback(() => {
     window.parent.postMessage({ type: "rewards-token-request", storeHash }, parentOrigin);
@@ -105,8 +129,11 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
   }, [fetchAccountState, token, tokenSeq]);
 
   const options = useMemo(() => extractYotpoOptions(optionsData), [optionsData]);
+  const creditTarget = rebilliaData?.creditTarget === "bigcommerce" ? "bigcommerce" : "rebillia";
+  const bigCommerceCredit = rebilliaData?.bigCommerceCredit ?? null;
   const storeCredit = rebilliaData?.storeCredit ?? null;
-  const currencySymbol = storeCredit?.currencySymbol || "$";
+  const activeCredit = creditTarget === "bigcommerce" ? bigCommerceCredit : storeCredit;
+  const currencySymbol = activeCredit?.currencySymbol || bigCommerceCredit?.currencySymbol || storeCredit?.currencySymbol || "$";
   const pointsBalance = Number(rewards?.points?.balance || 0);
 
   useEffect(() => {
@@ -117,7 +144,7 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
     const observer = new ResizeObserver(postHeight);
     observer.observe(document.documentElement);
     return () => observer.disconnect();
-  }, [parentOrigin, loading, rewards, options, rebilliaData, notice, busyId]);
+  }, [parentOrigin, loading, rewards, options, rebilliaData, notice, busyId, creditsLimit, historyLimit]);
 
   async function redeem(option) {
     setBusyId(option.id);
@@ -144,10 +171,10 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
 
       const creditLabel = result.credit?.amountFormatted || formatCents(option.amountCents, currencySymbol);
       const currencyTag = result.credit?.currencyCode ? ` ${result.credit.currencyCode}` : "";
-      setNotice({
-        type: "success",
-        text: `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Rebillia credited ${creditLabel}${currencyTag} to your store credit balance.`,
-      });
+      const successText = result.credit?.target === "bigcommerce"
+        ? `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Added ${creditLabel}${currencyTag} to your BigCommerce store credit${result.credit?.newBalanceFormatted ? ` (new balance: ${result.credit.newBalanceFormatted})` : ""}.`
+        : `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Rebillia credited ${creditLabel}${currencyTag} to your store credit balance.`;
+      setNotice({ type: "success", text: successText });
       const next = await fetchAccountState(token).catch(() => null);
       if (next) {
         setRewards(next.rewards);
@@ -193,14 +220,18 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
           )}
         </div>
         <div className="rewards-balance credit">
-          <span>Rebillia store credit</span>
-          <strong>{storeCredit ? storeCredit.amountFormatted : "—"}</strong>
+          <span>{creditTarget === "bigcommerce" ? "Store credit balance" : "Rebillia store credit"}</span>
+          <strong>{activeCredit ? activeCredit.amountFormatted : "—"}</strong>
           <small>
-            {rebilliaData?.missingProfile
-              ? "Your Rebillia credit profile will be linked on your first redemption"
-              : storeCredit
-                ? `${storeCredit.count} unassigned ${storeCredit.count === 1 ? "credit" : "credits"} available${storeCredit.currencyCode ? ` (${storeCredit.currencyCode})` : ""}`
-                : "Available store credit could not be loaded"}
+            {creditTarget === "bigcommerce"
+              ? (bigCommerceCredit
+                  ? `Available at BigCommerce checkout${bigCommerceCredit.currencyCode ? ` (${bigCommerceCredit.currencyCode})` : ""}`
+                  : "BigCommerce store credit balance could not be loaded")
+              : (rebilliaData?.missingProfile
+                  ? "Your Rebillia credit profile will be linked on your first redemption"
+                  : storeCredit
+                    ? `${storeCredit.count} unassigned ${storeCredit.count === 1 ? "credit" : "credits"} available${storeCredit.currencyCode ? ` (${storeCredit.currencyCode})` : ""}`
+                    : "Available store credit could not be loaded")}
           </small>
         </div>
       </section>
@@ -219,7 +250,7 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
               const lacksPoints = option.pointsCost > 0 && pointsBalance < option.pointsCost;
               const disabled = busyId !== null || redemptionLocked || lacksPoints;
               let buttonText = `Redeem ${creditText}`;
-              if (busyId === option.id) buttonText = "Crediting Rebillia…";
+              if (busyId === option.id) buttonText = creditTarget === "bigcommerce" ? "Adding store credit…" : "Crediting Rebillia…";
               else if (redemptionLocked) buttonText = "Check activity";
               else if (lacksPoints) buttonText = `Need ${(option.pointsCost - pointsBalance).toLocaleString()} more pts`;
               else if (option.pointsCost > 0) buttonText = `Redeem ${creditText} · ${option.pointsCost.toLocaleString()} pts`;
@@ -246,50 +277,74 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
         )}
       </section>
 
-      {storeCredit?.credits?.length > 0 && (
-        <section className="rewards-section">
-          <div className="rewards-section-heading">
-            <h2>Active Rebillia store credits</h2>
-            <span>{storeCredit.credits.length} unassigned</span>
-          </div>
-          <ul className="rewards-history">
-            {storeCredit.credits.slice(0, 10).map((item, index) => (
-              <li key={`${item.id ?? "credit"}-${index}`}>
-                <div>
-                  <strong>{item.description}</strong>
-                  <small>{item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "Unassigned credit"}</small>
-                </div>
-                <b className="positive">+{item.amountFormatted}</b>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      {creditTarget === "rebillia" && storeCredit?.credits?.length > 0 && (() => {
+        const totalCredits = storeCredit.credits.length;
+        const visibleCredits = storeCredit.credits.slice(0, creditsLimit);
+        return (
+          <section className="rewards-section">
+            <div className="rewards-section-heading">
+              <h2>Active Rebillia store credits</h2>
+              <span>{totalCredits} unassigned</span>
+            </div>
+            <ul className="rewards-history">
+              {visibleCredits.map((item, index) => (
+                <li key={`${item.id ?? "credit"}-${index}`}>
+                  <div>
+                    <strong>{item.description}</strong>
+                    <small>{item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "Unassigned credit"}</small>
+                  </div>
+                  <b className="positive">+{item.amountFormatted}</b>
+                </li>
+              ))}
+            </ul>
+            <HistoryPager
+              shown={visibleCredits.length}
+              total={totalCredits}
+              onMore={() => setCreditsLimit((n) => n + 10)}
+              onLess={() => setCreditsLimit(5)}
+            />
+          </section>
+        );
+      })()}
 
       <section className="rewards-section">
         <div className="rewards-section-heading">
           <h2>Recent points activity</h2>
           <span>{rewards.history?.length || 0} entries</span>
         </div>
-        {rewards.history?.length ? (
-          <ul className="rewards-history">
-            {rewards.history.map((item, index) => (
-              <li key={`${item.date || "activity"}-${index}`}>
-                <div>
-                  <strong>{item.description}</strong>
-                  <small>{item.date ? new Date(item.date).toLocaleDateString() : ""}{item.status ? ` · ${item.status}` : ""}</small>
-                </div>
-                <b className={item.points > 0 ? "positive" : ""}>{item.points > 0 ? "+" : ""}{item.points}</b>
-              </li>
-            ))}
-          </ul>
-        ) : (
+        {rewards.history?.length ? (() => {
+          const totalHistory = rewards.history.length;
+          const visibleHistory = rewards.history.slice(0, historyLimit);
+          return (
+            <>
+              <ul className="rewards-history">
+                {visibleHistory.map((item, index) => (
+                  <li key={`${item.date || "activity"}-${index}`}>
+                    <div>
+                      <strong>{item.description}</strong>
+                      <small>{item.date ? new Date(item.date).toLocaleDateString() : ""}{item.status ? ` · ${item.status}` : ""}</small>
+                    </div>
+                    <b className={item.points > 0 ? "positive" : ""}>{item.points > 0 ? "+" : ""}{item.points}</b>
+                  </li>
+                ))}
+              </ul>
+              <HistoryPager
+                shown={visibleHistory.length}
+                total={totalHistory}
+                onMore={() => setHistoryLimit((n) => n + 10)}
+                onLess={() => setHistoryLimit(5)}
+              />
+            </>
+          );
+        })() : (
           <p className="rewards-muted">Your rewards activity will appear here.</p>
         )}
       </section>
 
       <footer className="rewards-footer">
-        Points and rewards are provided by Yotpo. Redeemed dollar amounts are credited directly to your Rebillia account.
+        {creditTarget === "bigcommerce"
+          ? "Points and rewards are provided by Yotpo. Redeemed dollar amounts are added directly to your BigCommerce store credit balance."
+          : "Points and rewards are provided by Yotpo. Redeemed dollar amounts are credited to your Rebillia account."}
       </footer>
     </main>
   );
