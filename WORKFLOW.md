@@ -54,11 +54,13 @@ https://toby-yotpo-api.vercel.app/rewards-widget.js?client_id=<APP_CLIENT_ID>&st
 
 1. **Identity check:** On `/account.php` (or `/account`), `public/rewards-widget.js` fetches `/customer/current.jwt?app_client_id=...` from BigCommerce and sends it via `postMessage` to `/rewards/embed`.
 2. **Iframe & tenant verification:** `app/rewards/embed/page.jsx` checks that the store hash exists and matches the storefront origin (or `https://store-<hash>.mybigcommerce.com`). `lib/server.js` verifies the JWT signature and resolves the tenant strictly from the signed token's `store_hash`.
-3. **Pre-flight checks (before spending points):** `POST /api/rewards/options` confirms the Yotpo reward (`custom_reward` or `fixed_amount`), checks the customer's points balance, verifies the BigCommerce/Rebillia customer record, and locks the `Idempotency-Key` in Supabase (`reward_transfers`).
+3. **Pre-flight checks (before spending points):** `POST /api/rewards/options` confirms the Yotpo reward (`custom_reward` or `fixed_amount`), checks the customer's points balance, verifies the BigCommerce/Rebillia customer record, and locks the `Idempotency-Key` in Supabase (`reward_transfers`). The widget keeps that key in session storage for the same reward across retries and page refreshes.
 4. **Spend Yotpo points:** Calls Yotpo `POST /api/v2/redemptions` and marks the transfer `yotpo_redeemed`.
 5. **Apply dollar credit:**
    - **BigCommerce mode:** Reads current `store_credit_amounts` (`GET /v3/customers?include=storecredit`), adds the redeemed dollar amount, updates via `PUT /v3/customers`, and marks `complete`.
    - **Rebillia mode:** Posts `amount` (in cents) to `POST /v1/customers/:id/charges_credits` (`type: "credit"`) and marks `complete`.
+
+If Yotpo times out, returns a malformed response, or returns a server error, the transfer is marked `recovery_required`: the outcome is unknown, so the same key cannot trigger another points deduction. Transfer rows are retained as the audit/idempotency record; no TTL cleanup is configured.
 
 ---
 

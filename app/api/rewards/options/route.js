@@ -102,7 +102,9 @@ export async function POST(request) {
     }
     if (existingTransfer.status === "yotpo_redeemed" || existingTransfer.status === "recovery_required") {
       return json({
-        error: "Yotpo points were already spent for this attempt, but Rebillia credit confirmation needs manual review.",
+        error: existingTransfer.yotpo_redemption_id
+          ? "Yotpo points were spent for this attempt, but store credit confirmation needs manual review."
+          : "The Yotpo request may have completed before timing out. Check transfer history before trying again.",
         code: "YOTPO_REDEEMED_RECOVERY_REQUIRED",
         transferId: existingTransfer.id,
         yotpoRedemptionId: existingTransfer.yotpo_redemption_id,
@@ -237,14 +239,29 @@ export async function POST(request) {
   } catch (error) {
     console.error("Yotpo redemption network error:", error.message);
     await db.from("reward_transfers").update({
-      status: "failed",
-      error_message: "Network failure while redeeming Yotpo points",
+      status: "recovery_required",
+      error_message: "Yotpo redemption request timed out or failed at the network boundary; outcome is unknown",
     }).eq("id", transfer.id);
-    return json({ error: "Could not reach Yotpo to redeem points. No points were spent.", code: "YOTPO_REDEMPTION_FAILED" }, 502, auth.origin);
+    return json({
+      error: "Yotpo did not confirm the redemption. Points may have been spent; check transfer history before trying again.",
+      code: "YOTPO_OUTCOME_UNKNOWN",
+      transferId: transfer.id,
+    }, 502, auth.origin);
   }
 
   if (yotpoRedeem.parseError || !yotpoRedeem.response.ok) {
     const upstreamMsg = errorMessageFromPayload(yotpoRedeem.data, "Yotpo rejected the redemption request.");
+    if (yotpoRedeem.parseError || yotpoRedeem.response.status >= 500) {
+      await db.from("reward_transfers").update({
+        status: "recovery_required",
+        error_message: `Yotpo returned an ambiguous response (${yotpoRedeem.response.status}); outcome is unknown`.slice(0, 500),
+      }).eq("id", transfer.id);
+      return json({
+        error: "Yotpo did not confirm the redemption. Points may have been spent; check transfer history before trying again.",
+        code: "YOTPO_OUTCOME_UNKNOWN",
+        transferId: transfer.id,
+      }, 502, auth.origin);
+    }
     const status = yotpoRedeem.response.status === 422 || yotpoRedeem.response.status === 400
       ? yotpoRedeem.response.status
       : 502;

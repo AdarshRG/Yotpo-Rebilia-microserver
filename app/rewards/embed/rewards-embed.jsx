@@ -38,6 +38,16 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
   const [creditsLimit, setCreditsLimit] = useState(5);
   const [historyLimit, setHistoryLimit] = useState(5);
 
+  const redemptionKeyFor = (optionId) => {
+    const storageKey = `rewards-redemption:${storeHash}:${optionId}`;
+    let key = window.sessionStorage.getItem(storageKey);
+    if (!key) {
+      key = crypto.randomUUID();
+      window.sessionStorage.setItem(storageKey, key);
+    }
+    return { storageKey, key };
+  };
+
   const requestToken = useCallback(() => {
     window.parent.postMessage({ type: "rewards-token-request", storeHash }, parentOrigin);
   }, [parentOrigin, storeHash]);
@@ -149,19 +159,23 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
   async function redeem(option) {
     setBusyId(option.id);
     setNotice(null);
+    const { storageKey, key } = redemptionKeyFor(option.id);
     try {
       const response = await fetch("/api/rewards/options", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
+          "Idempotency-Key": key,
         },
         body: JSON.stringify({ redemptionOptionId: option.id }),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (response.status === 401) requestToken();
+        // An explicit upstream rejection is known not to have redeemed points;
+        // permit a later deliberate attempt to use a fresh key.
+        if (result.code === "YOTPO_REDEMPTION_FAILED") window.sessionStorage.removeItem(storageKey);
         if (String(result.code || "").includes("UNKNOWN") || String(result.code || "").includes("RECOVERY") || String(result.code || "").includes("YOTPO_REDEEMED")) {
           setRedemptionLocked(true);
         }
@@ -169,6 +183,7 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
         return;
       }
 
+      window.sessionStorage.removeItem(storageKey);
       const creditLabel = result.credit?.amountFormatted || formatCents(option.amountCents, currencySymbol);
       const currencyTag = result.credit?.currencyCode ? ` ${result.credit.currencyCode}` : "";
       const successText = result.credit?.target === "bigcommerce"
