@@ -5,7 +5,7 @@ import {
   getBigCommerceStoreCurrency,
 } from "@/lib/bigcommerce";
 import {
-  createRebilliaCredit,
+  addRebilliaStoreCredit,
   ensureRebilliaCustomer,
   extractYotpoOptions,
   formatCents,
@@ -29,7 +29,13 @@ export async function GET(request) {
   try {
     const { response, data, parseError } = await yotpoRequest(yotpoGuid, yotpoApiKey, `/api/v2/redemption_options?${params}`);
     if (parseError) return json({ error: "Yotpo returned an unexpected response" }, 502, auth.origin);
-    if (!response.ok) return json({ error: "Unable to retrieve eligible Yotpo rewards" }, response.status, auth.origin);
+    if (!response.ok) {
+      const upstreamStatus = response.status === 401 || response.status === 403 ? 502 : response.status;
+      const msg = response.status === 401 || response.status === 403
+        ? "Yotpo credentials were rejected for this store. Update Yotpo GUID and API key in the dashboard."
+        : "Unable to retrieve eligible Yotpo rewards";
+      return json({ error: msg }, upstreamStatus, auth.origin);
+    }
     return json(data, 200, auth.origin);
   } catch (error) {
     console.error("Yotpo redemption options request failed:", error.message);
@@ -143,11 +149,12 @@ export async function POST(request) {
       if (bcCur) currency = { ok: true, ...bcCur };
       else if (rebCur?.ok) currency = rebCur;
     } else {
-      tasks.push(resolveRebilliaCurrency(rebilliaApiKey));
+      tasks.push(resolveRebilliaCurrency(rebilliaApiKey).catch(() => null));
       const [optRes, custRes, rebCur] = await Promise.all(tasks);
       optionsRes = optRes;
       yotpoCustomerRes = custRes;
-      currency = rebCur;
+      if (rebCur?.ok) currency = rebCur;
+      else currency = { ok: true, currencyCode: "AUD", currencySymbol: "$" };
     }
   } catch (error) {
     console.error("Pre-flight provider check failed:", error.message);
@@ -184,9 +191,6 @@ export async function POST(request) {
     }
     destinationCustomerId = `bc:${bcCustomerPre.customer.id}`;
   } else {
-    if (!currency?.ok || !currency.companyCurrencyId) {
-      return json({ error: currency?.error || "Rebillia store currency is not configured. No points were spent." }, 502, auth.origin);
-    }
     let rebilliaLookup;
     try {
       rebilliaLookup = await ensureRebilliaCustomer(rebilliaApiKey, auth.email, {
@@ -278,7 +282,7 @@ export async function POST(request) {
     yotpo_redemption_id: yotpoRedeem.redemptionId,
   }).eq("id", transfer.id);
 
-  // Step 2: Credit the dollar amount to BigCommerce customer Store Credit OR Rebillia charges_credits.
+  // Step 2: Credit the dollar amount to BigCommerce customer Store Credit OR Rebillia Store Credit (/store-credit/entries).
   const amountFormatted = formatCents(option.amountCents, currency.currencySymbol);
   let creditSummary;
   let auditCreditId = null;
@@ -336,19 +340,19 @@ export async function POST(request) {
       status: "applied",
     };
   } else {
-    const creditDescription = `Yotpo reward: ${option.name} (${option.pointsCost} pts${yotpoRedeem.redemptionId ? `, Yotpo #${yotpoRedeem.redemptionId}` : ""})`;
+    const creditReason = `Yotpo reward: ${option.name} (${option.pointsCost} pts${yotpoRedeem.redemptionId ? `, Yotpo #${yotpoRedeem.redemptionId}` : ""})`;
     let creditRes;
     try {
-      creditRes = await createRebilliaCredit(rebilliaApiKey, destinationCustomerId, {
+      creditRes = await addRebilliaStoreCredit(rebilliaApiKey, destinationCustomerId, {
         amountCents: option.amountCents,
-        companyCurrencyId: currency.companyCurrencyId,
-        description: creditDescription,
+        reason: creditReason,
+        idempotencyKey: transfer.id,
       });
     } catch (error) {
-      console.error("Rebillia credit creation network failure:", error.message);
+      console.error("Rebillia store credit network failure:", error.message);
       await db.from("reward_transfers").update({
         status: "recovery_required",
-        error_message: `Rebillia credit outcome unknown after Yotpo deduction: ${error.message}`.slice(0, 500),
+        error_message: `Rebillia store credit outcome unknown after Yotpo deduction: ${error.message}`.slice(0, 500),
       }).eq("id", transfer.id);
       return json({
         error: "Your Yotpo points were redeemed, but Rebillia did not confirm the store credit. Please contact support with your transfer ID.",
@@ -363,7 +367,7 @@ export async function POST(request) {
       const code = creditRes.parseError ? "YOTPO_REDEEMED_REBILLIA_OUTCOME_UNKNOWN" : "YOTPO_REDEEMED_REBILLIA_CREDIT_FAILED";
       await db.from("reward_transfers").update({
         status: "recovery_required",
-        error_message: `Rebillia credit failed (${creditRes.response.status}): ${reason}`.slice(0, 500),
+        error_message: `Rebillia store credit failed (${creditRes.response.status}): ${reason}`.slice(0, 500),
       }).eq("id", transfer.id);
       return json({
         error: "Your Yotpo points were redeemed, but applying the store credit in Rebillia failed. Please contact the store to complete the credit.",
@@ -374,17 +378,21 @@ export async function POST(request) {
     }
 
     auditCreditId = creditRes.data?.id != null ? String(creditRes.data.id) : null;
+    const balanceAfterRaw = Number(creditRes.data?.balanceAfter);
+    const newBalanceCents = Number.isFinite(balanceAfterRaw) ? Math.max(0, Math.round(balanceAfterRaw * 100)) : null;
     creditSummary = {
       target: "rebillia",
       id: auditCreditId,
       rebilliaCustomerId: destinationCustomerId,
+      newBalanceCents,
+      newBalanceFormatted: newBalanceCents != null ? formatCents(newBalanceCents, currency.currencySymbol) : null,
       amountCents: option.amountCents,
       amountDollars: (option.amountCents / 100).toFixed(2),
       amountAud: currency.currencyCode === "AUD" ? (option.amountCents / 100).toFixed(2) : null,
       amountFormatted,
       currencyCode: currency.currencyCode,
       currencySymbol: currency.currencySymbol,
-      status: creditRes.data?.status ?? "unassigned",
+      status: "applied",
     };
   }
 

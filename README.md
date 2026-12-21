@@ -50,10 +50,10 @@ Provider credentials are submitted through the merchant console over HTTPS and e
 - Test Yotpo/Rebillia connectivity, default currency, and AUD availability from the merchant console.
 - Encrypted per-store Yotpo GUID/API key and Rebillia API key.
 - BigCommerce OAuth install, script install/repair, and uninstall cleanup.
-- App-hosted customer account iframe (`/account.php`) showing Yotpo points, unassigned Rebillia store credit (`$`), eligible `custom_reward` & `fixed_amount` reward cards, active redeem buttons, and history.
+- App-hosted customer account iframe (`/account.php`) showing Yotpo points, Rebillia or BigCommerce store credit (`$`), eligible `custom_reward` & `fixed_amount` reward cards, active redeem buttons, and paginated history.
 - Resolve the correct store from a verified BigCommerce customer token.
-- Idempotently redeem Yotpo rewards (`POST /api/v2/redemptions`) and credit the dollar value in Rebillia (`POST /v1/customers/:id/charges_credits`, `type: "credit"`), tracked in `reward_transfers`.
-- Read/update the matching Rebillia customer profile and read unassigned store credits for that tenant.
+- Idempotently redeem Yotpo rewards (`POST /api/v2/redemptions`) and credit the dollar value via Rebillia Store Credit (`POST /v1/customers/:id/store-credit/entries`, `direction: "credit"`) or BigCommerce Store Credit (`PUT /v3/customers`), tracked in `reward_transfers`.
+- Read/update the matching Rebillia customer profile, store credit balance (`GET /v1/customers/:id/store-credit`), and store credit movement (`GET /v1/customers/:id/store-credit/entries`).
 - Merchant-authenticated Rebillia subscription lookup scoped to the merchant's selected store.
 
 This project is a study implementation. Before serving real merchants, complete BigCommerce Marketplace review, add password reset/account recovery UX, operational monitoring, abuse/rate limiting, backups, privacy/retention controls, and a security review.

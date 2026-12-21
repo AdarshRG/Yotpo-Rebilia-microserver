@@ -304,14 +304,14 @@ export default function MerchantConsole() {
             <label className="span-two">Credit destination
               <select value={form.creditTarget} onChange={(e) => setForm({ ...form, creditTarget: e.target.value })}>
                 <option value="bigcommerce">BigCommerce Store Credit (real customer balance usable at checkout)</option>
-                <option value="rebillia">Rebillia Unassigned Credit (for Rebillia subscription billing)</option>
+                <option value="rebillia">Rebillia Store Credit (direct customer store-credit ledger)</option>
               </select>
             </label>
             <label className="span-two">BigCommerce Store API Access Token <span className="muted inline">({form.creditTarget === "bigcommerce" ? "required unless already saved" : "optional"})</span>
               <input autoComplete="new-password" type="password" value={form.bigCommerceAccessToken} onChange={(e) => setForm({ ...form, bigCommerceAccessToken: e.target.value })} />
               <small>Create in BigCommerce Admin → Settings → API → Store-level API accounts with <strong>Customers: Modify</strong> (and optional Store Information: Read-only). Updates real customer store credit via <code>PUT /v3/customers</code>.</small>
             </label>
-            <label className="span-two">Rebillia API key <span className="muted inline">({form.creditTarget === "rebillia" ? "required unless already saved" : "optional"})</span><input autoComplete="new-password" type="password" value={form.rebilliaApiKey} onChange={(e) => setForm({ ...form, rebilliaApiKey: e.target.value })} /><small>Used on the server to read Rebillia credits and optionally credit Rebillia via <code>charges_credits</code>.</small></label>
+            <label className="span-two">Rebillia API key <span className="muted inline">({form.creditTarget === "rebillia" ? "required unless already saved" : "optional"})</span><input autoComplete="new-password" type="password" value={form.rebilliaApiKey} onChange={(e) => setForm({ ...form, rebilliaApiKey: e.target.value })} /><small>Used on the server to read Rebillia store credit balances and credit redeemed points via <code>/v1/customers/:id/store-credit/entries</code>.</small></label>
           </div>
           <div className="form-actions"><button className="button primary" disabled={busy}>{busy ? "Saving…" : editingId ? "Encrypt and save changes" : "Encrypt and connect store"}</button>{editingId && <button type="button" className="button quiet" onClick={() => { setEditingId(null); setForm(emptyForm); }}>Cancel edit</button>}</div>
         </form>

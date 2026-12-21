@@ -8,7 +8,7 @@ flowchart LR
   I -->|Bearer JWT| S["Next.js Server\n(/api/rewards/*)"]
   S -->|1. Deduct Points| Y["Yotpo Loyalty API"]
   S -->|2a. Add Store Credit| BC["BigCommerce Customers v3\n(Real Checkout Credit)"]
-  S -->|2b. Or Add Credit| R["Rebillia charges_credits\n(Unassigned Subscription Credit)"]
+  S -->|2b. Or Add Credit| R["Rebillia Store Credit\n(/store-credit/entries)"]
 ```
 
 ---
@@ -20,7 +20,7 @@ Choose **Credit destination** per store in the dashboard (`https://toby-yotpo-ap
 | Mode | Where the `$` goes | What keys you need | Best for |
 | --- | --- | --- | --- |
 | **BigCommerce Store Credit** | Customer’s real BigCommerce **Store Credit** balance (`PUT /v3/customers`) | Yotpo GUID/key + **BigCommerce Store API Token** (`Customers: Modify`) | Spendable directly at normal BigCommerce checkout and visible in BigCommerce Admin → Customers |
-| **Rebillia Unassigned Credit** | Customer’s Rebillia ledger (`POST /v1/customers/:id/charges_credits`) | Yotpo GUID/key + **Rebillia API key** | Future Rebillia subscription renewals / invoices *(Rebillia keeps credits as `unassigned` until billed)* |
+| **Rebillia Store Credit** | Customer’s dedicated Rebillia store credit wallet (`POST /v1/customers/:id/store-credit/entries`) | Yotpo GUID/key + **Rebillia API key** | Rebillia store credit ledger (`storeCreditAutoUse`) & movement history (`/store-credit/entries`) |
 
 > **Important BigCommerce note:** Adding real Store Credit in BigCommerce (`PUT /v3/customers`) always requires a store API token with **Customers: Modify** (`Settings → API → Store-level API accounts`), whereas Rebillia mode works with just your Rebillia API key.
 
@@ -58,7 +58,7 @@ https://toby-yotpo-api.vercel.app/rewards-widget.js?client_id=<APP_CLIENT_ID>&st
 4. **Spend Yotpo points:** Calls Yotpo `POST /api/v2/redemptions` and marks the transfer `yotpo_redeemed`.
 5. **Apply dollar credit:**
    - **BigCommerce mode:** Reads current `store_credit_amounts` (`GET /v3/customers?include=storecredit`), adds the redeemed dollar amount, updates via `PUT /v3/customers`, and marks `complete`.
-   - **Rebillia mode:** Posts `amount` (in cents) to `POST /v1/customers/:id/charges_credits` (`type: "credit"`) and marks `complete`.
+   - **Rebillia mode:** Posts `amount` (in dollars) to `POST /v1/customers/:id/store-credit/entries` (`direction: "credit"`, `reason`, `idempotencyKey`) and marks `complete`.
 
 If Yotpo times out, returns a malformed response, or returns a server error, the transfer is marked `recovery_required`: the outcome is unknown, so the same key cannot trigger another points deduction. Transfer rows are retained as the audit/idempotency record; no TTL cleanup is configured.
 
@@ -108,7 +108,7 @@ If you open this repo later, here is what every core term means and where it liv
 | **Pre-flight Validation** | Checking reward eligibility, points balance, and target customer existence *before* spending Yotpo points. | `POST /api/rewards/options` (`app/api/rewards/options/route.js`) |
 | **Two-Phase Audit State (`recovery_required`)** | Database state machine (`processing` -> `yotpo_redeemed` -> `complete` / `failed` / `recovery_required`) so partial failures between Yotpo and BigCommerce/Rebillia are logged cleanly. | `reward_transfers` updates in `app/api/rewards/options/route.js` + **Transfer history** in dashboard |
 | **BigCommerce `store_credit_amounts`** | Customer's native BigCommerce Store Credit balance (spendable at normal checkout). `PUT /v3/customers` overwrites the total, so we read first and add `amountCents`. | `getBigCommerceCustomerCredit` & `addBigCommerceCustomerCredit` in `lib/bigcommerce.js` |
-| **Rebillia `charges_credits`** | Rebillia's credit/charge API (`POST` takes cents; `GET` returns decimal dollars like `"5.0000"`). Credits stay `status: "unassigned"` until applied to a Rebillia subscription invoice. | `createRebilliaCredit` & `listRebilliaCredits` in `lib/providers.js` |
+| **Rebillia Store Credit API** | Customer store credit wallet (`GET /store-credit`, `GET /store-credit/entries`, and `POST /store-credit/entries` accepting dollar amounts, `direction: "credit"`, `reason`, and `idempotencyKey`). | `getRebilliaStoreCredit` & `addRebilliaStoreCredit` in `lib/providers.js` |
 | **`AbortSignal.timeout(15000)`** | Cancels hung upstream HTTP calls after 15 seconds so serverless requests don't stall in `processing`. | `lib/providers.js`, `lib/bigcommerce.js`, `app/api/rebillia/subscriptions/route.js` |
 
 ---
@@ -130,7 +130,7 @@ If you open this repo later, here is what every core term means and where it liv
 **Q5. What tricky real-world API bugs or platform constraints did you solve here?**  
 > Three concrete ones:  
 > 1. **Unit mismatch in Rebillia:** Rebillia `POST /v1/customers/:id/charges_credits` expects `amount` in **cents** (`500`), whereas `GET /charges_credits` returns `total`/`amount` as decimal **dollar** strings (`"5.0000"`). Multiplying by `100` on read fixed `A$5.00` displaying as `A$0.05`.  
-> 2. **Rebillia `"unassigned"` credits vs. BigCommerce Store Credit:** Rebillia's API has no customer wallet endpoint—credits stay `unassigned` until a subscription invoice runs. Adding BigCommerce `PUT /v3/customers` (`store_credit_amounts`) with a read-then-increment pattern in integer cents lets shoppers spend redeemed credits at normal checkout.  
+> 2. **BigCommerce & Rebillia Store Credit endpoints:** Both targets now use dedicated store-credit APIs: BigCommerce `PUT /v3/customers` (`store_credit_amounts` read-then-increment in cents) and Rebillia `POST /v1/customers/:id/store-credit/entries` (dollar entries with `direction: "credit"` and native `idempotencyKey`), replacing Rebillia's legacy unassigned `charges_credits` workaround.  
 > 3. **BigCommerce Draft App & Dual Origins:** Sandboxes can load from either a custom domain or `store-<hash>.mybigcommerce.com`, and Script Manager works with `/customer/current.jwt` even without Marketplace Partner publishing—so normalizing `store_hash` and allowing both origins eliminated storefront mismatch failures.
 
 **Q6. What would it take to expand this app to Shopify or WordPress/WooCommerce?**  

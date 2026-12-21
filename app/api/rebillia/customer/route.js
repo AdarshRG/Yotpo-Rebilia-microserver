@@ -4,7 +4,7 @@ import {
   collectRebilliaCustomers,
   findRebilliaCustomer,
   formatCents,
-  listRebilliaCredits,
+  getRebilliaStoreCredit,
   rebilliaRequest,
   resolveRebilliaCurrency,
 } from "@/lib/providers";
@@ -89,7 +89,7 @@ export async function GET(request) {
       }));
       if (rebilliaLookup.response?.ok && rebilliaLookup.customer) {
         customer = rebilliaLookup.customer;
-        const credits = await listRebilliaCredits(
+        const credits = await getRebilliaStoreCredit(
           rebilliaApiKey,
           customer.id,
           rebilliaCurrency ?? currency,
@@ -97,10 +97,13 @@ export async function GET(request) {
         if (credits.ok) {
           storeCredit = {
             totalCents: credits.totalCents,
+            balanceCents: credits.balanceCents,
             amountFormatted: credits.amountFormatted,
+            autoUse: credits.autoUse,
             currencyCode: credits.currencyCode,
             currencySymbol: credits.currencySymbol,
             count: credits.count,
+            entries: credits.entries,
             credits: credits.credits,
           };
         }

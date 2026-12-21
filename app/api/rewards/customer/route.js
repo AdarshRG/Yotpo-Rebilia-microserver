@@ -67,7 +67,13 @@ export async function GET(request) {
       `/api/v2/customers?${params}`,
     );
     if (parseError) return json({ error: "Yotpo returned an unexpected response" }, 502, auth.origin);
-    if (!response.ok) return json({ error: "Unable to retrieve customer rewards" }, response.status, auth.origin);
+    if (!response.ok) {
+      const upstreamStatus = response.status === 401 || response.status === 403 ? 502 : response.status;
+      const msg = response.status === 401 || response.status === 403
+        ? "Yotpo credentials were rejected for this store. Update Yotpo GUID and API key in the dashboard."
+        : "Unable to retrieve customer rewards";
+      return json({ error: msg }, upstreamStatus, auth.origin);
+    }
     return json(toRewardsResponse(data), 200, auth.origin);
   } catch (error) {
     console.error("Yotpo customer request failed:", error.message);

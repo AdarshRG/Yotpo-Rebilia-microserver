@@ -56,16 +56,16 @@ These require `Authorization: Bearer <fresh BigCommerce Current Customer JWT>`. 
 
 - **URL:** `/api/rewards/options`
 - **GET:** eligible reward cards for the authenticated customer.
-- **POST:** redeems an eligible Yotpo `custom_reward` or `fixed_amount` option and records its dollar value (in cents) as an unassigned credit in Rebillia via `POST /v1/customers/:customer_id/charges_credits` (`type: "credit"`). Requires `Idempotency-Key` header.
+- **POST:** redeems an eligible Yotpo `custom_reward` or `fixed_amount` option and adds its dollar value directly to the configured destination: **Rebillia Store Credit** (`POST /v1/customers/:customer_id/store-credit/entries`, `direction: "credit"`, dollar amount + `idempotencyKey`) or **BigCommerce Store Credit** (`PUT /v3/customers` `store_credit_amounts`). Requires `Idempotency-Key` header.
 - **Request shape:** `{ "redemptionOptionId": 1139805 }`.
-- **Response:** returns `{ success, transferId, reward, credit }` with the Rebillia credit ID, formatted dollar amount, currency code, and status.
+- **Response:** returns `{ success, transferId, reward, credit }` with the credit ID, formatted dollar amount, new balance, currency code, and status.
 - **Widget:** the OAuth callback installs a small `public/rewards-widget.js` loader through BigCommerce Scripts API. On `/account.php`, it opens `/rewards/embed`; that app-hosted iframe renders Yotpo points, Rebillia store credit (`$`), eligible cards, active Redeem buttons, and history. The loader contains no rewards UI.
 - **Recovery:** if the response reports `YOTPO_REDEEMED_REBILLIA_CREDIT_FAILED` or `YOTPO_REDEEMED_REBILLIA_OUTCOME_UNKNOWN`, Yotpo has already deducted points while Rebillia confirmation failed or timed out; inspect `reward_transfers` / Merchant Console Transfer History before retrying.
 
-### Rebillia customer profile & store credit
+### Customer store credit & Rebillia profile
 
 - **URL:** `/api/rebillia/customer`
-- **GET:** read the matching Rebillia customer by the email in the verified BigCommerce token, plus `storeCredit` (sum and list of unassigned `charges_credits` with `type=credit`).
+- **GET:** read the active `creditTarget` (`"rebillia"` or `"bigcommerce"`), Rebillia customer profile + store credit balance and ledger movement (`GET /v1/customers/:id/store-credit` and `GET /v1/customers/:id/store-credit/entries`), and/or BigCommerce customer `store_credit_amounts`.
 - **PUT:** update one or more supported fields: `firstName`, `lastName`, `businessName`, `locale`, `phoneNum`, `phoneExt`, `preferredCurrency`, `taxExempt`.
 
 Example PUT body:

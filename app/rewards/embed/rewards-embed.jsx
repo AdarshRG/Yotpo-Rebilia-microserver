@@ -186,9 +186,10 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
       window.sessionStorage.removeItem(storageKey);
       const creditLabel = result.credit?.amountFormatted || formatCents(option.amountCents, currencySymbol);
       const currencyTag = result.credit?.currencyCode ? ` ${result.credit.currencyCode}` : "";
+      const newBalTag = result.credit?.newBalanceFormatted ? ` (new balance: ${result.credit.newBalanceFormatted})` : "";
       const successText = result.credit?.target === "bigcommerce"
-        ? `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Added ${creditLabel}${currencyTag} to your BigCommerce store credit${result.credit?.newBalanceFormatted ? ` (new balance: ${result.credit.newBalanceFormatted})` : ""}.`
-        : `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Rebillia credited ${creditLabel}${currencyTag} to your store credit balance.`;
+        ? `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Added ${creditLabel}${currencyTag} to your BigCommerce store credit${newBalTag}.`
+        : `${result.reward?.name || option.name} redeemed (${Number(result.reward?.pointsSpent ?? option.pointsCost).toLocaleString()} pts). Added ${creditLabel}${currencyTag} to your Rebillia store credit${newBalTag}.`;
       setNotice({ type: "success", text: successText });
       const next = await fetchAccountState(token).catch(() => null);
       if (next) {
@@ -245,7 +246,7 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
               : (rebilliaData?.missingProfile
                   ? "Your Rebillia credit profile will be linked on your first redemption"
                   : storeCredit
-                    ? `${storeCredit.count} unassigned ${storeCredit.count === 1 ? "credit" : "credits"} available${storeCredit.currencyCode ? ` (${storeCredit.currencyCode})` : ""}`
+                    ? `${storeCredit.autoUse ? "Auto-applied to Rebillia orders & subscriptions" : "Available Rebillia store credit"}${storeCredit.currencyCode ? ` (${storeCredit.currencyCode})` : ""}`
                     : "Available store credit could not be loaded")}
           </small>
         </div>
@@ -292,25 +293,32 @@ export default function RewardsEmbed({ storeHash, parentOrigin }) {
         )}
       </section>
 
-      {creditTarget === "rebillia" && storeCredit?.credits?.length > 0 && (() => {
-        const totalCredits = storeCredit.credits.length;
-        const visibleCredits = storeCredit.credits.slice(0, creditsLimit);
+      {creditTarget === "rebillia" && (storeCredit?.entries?.length || storeCredit?.credits?.length) > 0 && (() => {
+        const entries = storeCredit.entries ?? storeCredit.credits ?? [];
+        const totalCredits = entries.length;
+        const visibleCredits = entries.slice(0, creditsLimit);
         return (
           <section className="rewards-section">
             <div className="rewards-section-heading">
-              <h2>Active Rebillia store credits</h2>
-              <span>{totalCredits} unassigned</span>
+              <h2>Store credit history</h2>
+              <span>{totalCredits} {totalCredits === 1 ? "entry" : "entries"}</span>
             </div>
             <ul className="rewards-history">
-              {visibleCredits.map((item, index) => (
-                <li key={`${item.id ?? "credit"}-${index}`}>
-                  <div>
-                    <strong>{item.description}</strong>
-                    <small>{item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "Unassigned credit"}</small>
-                  </div>
-                  <b className="positive">+{item.amountFormatted}</b>
-                </li>
-              ))}
+              {visibleCredits.map((item, index) => {
+                const isDebit = item.direction === "debit";
+                const dateText = item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "";
+                const balText = item.balanceAfterFormatted ? `Balance: ${item.balanceAfterFormatted}` : "";
+                const subText = [dateText, balText].filter(Boolean).join(" · ") || "Store credit movement";
+                return (
+                  <li key={`${item.id ?? "credit"}-${index}`}>
+                    <div>
+                      <strong>{item.reason || item.description}</strong>
+                      <small>{subText}</small>
+                    </div>
+                    <b className={isDebit ? "" : "positive"}>{isDebit ? "-" : "+"}{item.amountFormatted}</b>
+                  </li>
+                );
+              })}
             </ul>
             <HistoryPager
               shown={visibleCredits.length}
